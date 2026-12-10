@@ -73,19 +73,19 @@ sub upload_file {
 
     TRY: for my $try (1 .. $tries) {
       last TRY if eval { $self->_upload($file); 1 };
-      die $@ unless $@ !~ /request failed with error code 5/;
+      my $error = $@;
 
-      if ($try <= $tries) {
-        $self->log("Upload failed ($@)");
-        if ($tries and ($try < $tries)) {
-          my $next_try = $try + 1;
-          $self->log("Will make attempt #$next_try ...");
-        }
-        sleep $self->{retry_delay} if $self->{retry_delay};
+      # Only a server error (5xx) is worth trying again
+      die $error unless $error =~ /request failed with error code 5/;
+
+      if ($try == $tries) {
+        die $retries ? "Failed to upload and reached maximum retry count!\n$error"
+                     : $error;
       }
-      if ($try >= $tries) {
-        die "Failed to upload and reached maximum retry count!\n";
-      }
+
+      $self->log("Upload failed ($error)");
+      $self->log("Will make attempt #" . ($try + 1) . " ...");
+      sleep $self->{retry_delay} if $self->{retry_delay};
     }
   }
 }
