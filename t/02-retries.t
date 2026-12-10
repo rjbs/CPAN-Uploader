@@ -34,14 +34,14 @@ sub try_upload {
   # LWP refuses to POST to a file: URL with a 400
   my ($error, $tries) = try_upload('file:///nowhere');
 
-  is($tries, 3, "a 4xx error is retried");
-  like($error, qr{\AFailed to upload and reached maximum retry count!\n\z}, "...and dies without that error");
+  is($tries, 1, "a 4xx error isn't retried");
+  like($error, qr{\Arequest failed with error code 400\n}, "...and dies with that error");
 }
 
 {
   # LWP reports a refused connection as a 500
   my ($error, $tries) = try_upload('http://127.0.0.1:9/');
 
-  is($tries, 1, "a 5xx error isn't retried");
-  like($error, qr{\Arequest failed with error code 500\n}, "...and dies with that error");
+  is($tries, 3, "a 5xx error is retried");
+  like($error, qr{\AFailed to upload and reached maximum retry count!\nrequest failed with error code 500\n}, "...and dies with the last error");
 }
