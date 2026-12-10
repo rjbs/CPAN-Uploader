@@ -17,10 +17,14 @@ use File::Basename ();
 use File::Spec;
 use HTTP::Request::Common qw(POST);
 use HTTP::Status;
+use JSON::PP ();
 use LWP::UserAgent;
 
 my $UPLOAD_URI = $ENV{CPAN_UPLOADER_UPLOAD_URI}
               || 'https://pause.perl.org/pause/authenquery?ACTION=add_uri';
+
+my $API_UPLOAD_URI = $ENV{CPAN_UPLOADER_API_UPLOAD_URI}
+                  || 'https://pause.perl.org/api/upload';
 
 =method upload_file
 
@@ -30,8 +34,9 @@ my $UPLOAD_URI = $ENV{CPAN_UPLOADER_UPLOAD_URI}
 
 Valid arguments are:
 
-  user        - (required) your CPAN / PAUSE id
-  password    - (required) your CPAN / PAUSE password
+  user        - your CPAN / PAUSE id
+  password    - your CPAN / PAUSE password
+  token       - a PAUSE API token, used instead of user and password
   subdir      - the directory (under your home directory) to upload to
   http_proxy  - uri of the http proxy to use
   upload_uri  - uri of the upload handler; usually the default (PAUSE) is right
@@ -39,9 +44,23 @@ Valid arguments are:
   retries     - number of retries to perform on upload failure (5xx response)
   retry_delay - number of seconds to wait between retries
 
+Either C<token>, or both C<user> and C<password>, are required.
+
 This method attempts to actually upload the named file to the CPAN.  It will
 raise an exception on error. C<upload_uri> can also be set through the ENV
-variable C<CPAN_UPLOADER_UPLOAD_URI>.
+variable C<CPAN_UPLOADER_UPLOAD_URI>, or, when uploading with a token,
+C<CPAN_UPLOADER_API_UPLOAD_URI>.
+
+=head2 Uploading with a token
+
+PAUSE can generate API tokens for uploading.  A token can be limited to IP
+ranges, expires, can be revoked, and can't log in to PAUSE's web interface,
+so it's safer to keep on disk than your password.  Generate one on PAUSE; it
+looks like C<user:token_id:secret>.
+
+With a token, the file is sent to PAUSE's API, at
+L<https://pause.perl.org/api/upload>, which always puts it in your top
+directory, so C<subdir> can't be used with C<token>.
 
 =cut
 
@@ -98,7 +117,10 @@ sub _ua_string {
   return "$class/$version";
 }
 
-sub uri { shift->{upload_uri} || $UPLOAD_URI }
+sub uri {
+  my ($self) = @_;
+  return $self->{upload_uri} || ($self->{token} ? $API_UPLOAD_URI : $UPLOAD_URI);
+}
 sub target { shift->{target} || 'PAUSE' }
 
 sub _upload {
@@ -113,7 +135,9 @@ sub _upload {
   $agent->env_proxy;
   $agent->proxy(http => $self->{http_proxy}) if $self->{http_proxy};
 
-  my $uri = $self->{upload_uri} || $UPLOAD_URI;
+  my $uri = $self->uri;
+
+  return $self->_upload_with_token($agent, $uri, $file) if $self->{token};
 
   my $type = 'form-data';
   my %content = (
@@ -189,6 +213,39 @@ sub _upload {
   }
 }
 
+sub _upload_with_token {
+  my ($self, $agent, $uri, $file) = @_;
+
+  my $request = POST(
+    $uri,
+    Authorization => "Bearer $self->{token}",
+    Content_Type  => 'form-data',
+    Content       => [ file => [ $file ] ],
+  );
+
+  # The token is a password, so debug output leaves it out
+  my $shown = $request->clone;
+  $shown->header(Authorization => 'Bearer (token hidden)');
+  $self->log_debug($shown->headers_as_string);
+
+  $self->log("POSTing upload for $file to $uri");
+  my $response = $agent->request($request);
+
+  # PAUSE's API answers {"result": ...} or {"error": ...}
+  my $reply = eval { JSON::PP->new->decode($response->decoded_content) } || {};
+
+  if ($response->is_success) {
+    $self->log($self->target . " accepted upload: " . ($reply->{result} // 'ok'));
+    return;
+  }
+
+  die $self->target, " refused upload (HTTP ", $response->code, "): $reply->{error}\n"
+    if defined $reply->{error};
+
+  die "request failed with error code ", $response->code,
+    "\n  Message: ", $response->message, "\n";
+}
+
 
 =method new
 
@@ -204,7 +261,13 @@ Valid arguments are the same as those to C<upload_file>.
 sub new {
   my ($class, $arg) = @_;
 
-  $arg->{$_} or Carp::croak("missing $_ argument") for qw(user password);
+  if ($arg->{token}) {
+    Carp::croak("subdir can't be used with token: PAUSE's API uploads to your top directory")
+      if $arg->{subdir};
+  } else {
+    $arg->{$_} or Carp::croak("missing $_ argument") for qw(user password);
+  }
+
   bless $arg => $class;
 }
 
