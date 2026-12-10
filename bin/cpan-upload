@@ -44,6 +44,16 @@ currently doesn't prompt for a password at decryption time:
     # OR, encrypt a file you already created:
     gpg -ea $HOME/.pause && mv $HOME/.pause{.asc,}
 
+=head2 Uploading with a token
+
+Instead of a password, you can upload with a PAUSE API token, which you
+generate on PAUSE.  Put it in C<.pause> instead of the user and password:
+
+  token EXAMPLE:token-id:token-secret
+
+With a token, C<--directory> can't be used: PAUSE's API uploads to your top
+directory.  Giving C<--password> uploads with the password instead.
+
 =head1 SEE ALSO
 
 =over 4
@@ -90,11 +100,14 @@ my $from_file = CPAN::Uploader->read_config_file($opt->config);
 
 die "Please provide at least one file name.\n" . $usage unless @ARGV;
 
+$arg{token} = $from_file->{token}
+  if defined $from_file->{token} and ! $opt->_specified('password');
+
 $arg{user} = $opt->_specified('user') ? $opt->user : $from_file->{user};
 
-die "Please provide a value for --user\n" unless defined $arg{user};
+die "Please provide a value for --user\n" unless defined $arg{user} or $arg{token};
 
-$arg{user} = uc $arg{user};
+$arg{user} = uc $arg{user} if defined $arg{user};
 
 $arg{password} = $opt->password if $opt->_specified('password');
 
@@ -111,7 +124,7 @@ $arg{subdir} = $opt->directory if defined $opt->directory;
 
 $arg{ $_ } = $opt->$_ for grep { defined $opt->$_ } qw(dry_run http_proxy retries retry_delay);
 
-if (! $arg{password}) {
+if (! $arg{token} and ! $arg{password}) {
   require Term::ReadKey;
   local $| = 1;
   print "PAUSE Password: ";
